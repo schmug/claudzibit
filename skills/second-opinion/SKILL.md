@@ -17,17 +17,21 @@ Query both Gemini and Codex with the same question to compare perspectives. Pass
 
 ## Workflow
 
-### Step 1: Model Selection
+### Step 1: Verify CLI Availability
 
-Check configured models for both CLIs:
+Check which CLIs are available by running `command -v gemini` and `command -v codex`. At least one must be installed. If neither is found, tell the user to install them and stop. If only one is found, proceed with that one and note which CLI is missing.
+
+### Step 2: Model Selection
+
+For each available CLI, check its configured model:
 - Read `~/.gemini/settings.json` for the Gemini model
 - Read `~/.codex/config.toml` for the Codex model
 
 If either is missing, ask the user which frontier model to use for that CLI via AskUserQuestion. Reuse prior session choices if available.
 
-### Step 2: Context Gathering
+### Step 3: Context Gathering
 
-Parse $ARGUMENTS — the question is the text, any paths at the end are context files. If file paths are provided, read them and prepare a context block (limit to ~200 lines per file, truncate if needed).
+Parse $ARGUMENTS — the question is the text, any paths at the end are context files. If file paths are provided, read them and prepare a context block (limit to ~200 lines per file, extract only the relevant sections for longer files).
 
 Format the prompt:
 ```
@@ -39,19 +43,25 @@ Context:
 ---
 ```
 
-### Step 3: Query Both AIs
+### Step 4: Query AIs in Parallel
+
+**IMPORTANT: Run both queries as parallel Bash tool calls in a single message** to minimize wall-clock time. Do NOT run them sequentially.
 
 Query Gemini:
 ```bash
-echo "FORMATTED_PROMPT" | gemini -m GEMINI_MODEL "Answer the question above based on the provided context" 2>/dev/null
+echo "FORMATTED_PROMPT" | timeout 120 gemini -m GEMINI_MODEL 2>/dev/null
 ```
 
 Query Codex:
 ```bash
-codex exec -m CODEX_MODEL "FORMATTED_PROMPT" -o /tmp/codex-second-opinion.txt 2>/dev/null; cat /tmp/codex-second-opinion.txt 2>/dev/null; rm -f /tmp/codex-second-opinion.txt
+TMPFILE=$(mktemp /tmp/codex-second-opinion-XXXXXX.txt) && timeout 120 codex exec -m CODEX_MODEL "FORMATTED_PROMPT" -o "$TMPFILE" 2>/dev/null; cat "$TMPFILE" 2>/dev/null; rm -f "$TMPFILE"
 ```
 
-### Step 4: Present Comparative Results
+If only one CLI is available, just run that one.
+
+### Step 5: Present Comparative Results
+
+Format the response with clear sections:
 
 ```
 ## Gemini's Take (model: X)
@@ -64,10 +74,15 @@ codex exec -m CODEX_MODEL "FORMATTED_PROMPT" -o /tmp/codex-second-opinion.txt 2>
 [where they agree, where they differ, and your own recommendation]
 ```
 
+If only one CLI was available, present that response and note the missing perspective.
+
 ## Rules
 
+- **Run queries in parallel** — use parallel Bash tool calls, not sequential
 - Query both AIs even if one fails — present whatever you get
-- If a CLI errors out, note it and continue with the other
+- If a CLI errors out or times out, note it and continue with the other
+- Always use `timeout 120` to prevent indefinite hangs
+- Always use `mktemp` for Codex temp files — never use a fixed path
 - Keep context focused — don't include entire large files, extract the relevant sections
 - Always add your own synthesis — don't just relay responses
 - Do NOT use auto-approval flags on either CLI
